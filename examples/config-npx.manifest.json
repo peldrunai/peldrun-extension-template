@@ -1,0 +1,29 @@
+{
+  "id": "example_npx",
+  "name": "Example npx MCP",
+  "type": "mcp_server",
+  "version": "1.0.0",
+  "description": "Config-only example: an npm-published MCP server launched via npx.",
+  "transport": "stdio",
+  "runtime": "node",
+  "command": "npx -y @your-scope/your-mcp-server",
+  "auth_strategy": "env",
+  "install_kind": "config",
+  "env_schema": {
+    "type": "object",
+    "required": ["YOUR_API_KEY"],
+    "properties": {
+      "YOUR_API_KEY": {
+        "type": "string",
+        "title": "API Key",
+        "description": "Create a key in the service dashboard.",
+        "secret": true
+      }
+    }
+  },
+  "tags": ["example"],
+  "license": "MIT",
+  "trust": "community",
+  "stability": "stable",
+  "install_warnings": ["Runs a local process via npx. Requires Node.js on the host."]
+}

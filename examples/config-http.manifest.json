@@ -1,0 +1,16 @@
+{
+  "id": "example_remote",
+  "name": "Example Remote MCP",
+  "type": "mcp_server",
+  "version": "1.0.0",
+  "description": "Config-only example: a hosted remote MCP endpoint.",
+  "transport": "http",
+  "url": "https://mcp.example.com/mcp",
+  "auth_strategy": "none",
+  "install_kind": "config",
+  "tags": ["example"],
+  "license": "MIT",
+  "trust": "community",
+  "stability": "stable",
+  "install_warnings": ["Connects to a remote service: mcp.example.com."]
+}

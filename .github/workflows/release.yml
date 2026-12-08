@@ -1,0 +1,164 @@
+# Release automation for PELDRUN extensions.
+#
+# Triggered when a tag matching v<major>.<minor>.<patch> is pushed:
+#   git tag -a v1.0.0 -m "Release v1.0.0" && git push --follow-tags
+#
+# Steps:
+#   1. Parse the tag and read the extension id from the manifest
+#   2. Verify the tag version matches manifest.json
+#   3. Validate the manifest
+#   4. Build the ZIP and verify it passes install-time checks
+#   5. Generate catalog-entry.json with the SHA-256 checksum
+#   6. Create a GitHub Release with ZIP + catalog entry attached
+#   7. Optionally trigger the catalog import workflow (if the
+#      CATALOG_IMPORT_TOKEN secret is configured)
+#
+# Security: the catalog entry carries the SHA-256 of the ZIP, which
+# PELDRUN verifies at install time (supply-chain integrity).
+
+name: Release Extension
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Parse tag
+        id: parse
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF#refs/tags/}"
+          echo "Parsing tag: $TAG"
+          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+            echo "::error::Tag '$TAG' must match v<major>.<minor>.<patch>"
+            exit 1
+          fi
+          VERSION="${BASH_REMATCH[1]}"
+          if [ -f "extension/manifest.json" ]; then
+            MANIFEST="extension/manifest.json"
+          elif [ -f "manifest.json" ]; then
+            MANIFEST="manifest.json"
+          else
+            echo "::error::manifest.json not found (extension/ or repo root)"
+            exit 1
+          fi
+          EXT_ID=$(python -c "import json; print(json.load(open('$MANIFEST'))['id'])")
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "ext_id=$EXT_ID" >> $GITHUB_OUTPUT
+          echo "manifest=$MANIFEST" >> $GITHUB_OUTPUT
+          echo "Parsed: ext_id=$EXT_ID, version=$VERSION"
+
+      - name: Verify version matches manifest
+        run: |
+          set -euo pipefail
+          MANIFEST_VERSION=$(python -c "import json; print(json.load(open('${{ steps.parse.outputs.manifest }}'))['version'])")
+          TAG_VERSION="${{ steps.parse.outputs.version }}"
+          if [ "$MANIFEST_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Version mismatch: manifest has '$MANIFEST_VERSION' but tag is '$TAG_VERSION'"
+            exit 1
+          fi
+          echo "Version verified: $MANIFEST_VERSION"
+
+      - name: Validate manifest
+        run: python scripts/validate_manifest.py
+
+      - name: Build package
+        run: python scripts/build_package.py --verify
+
+      - name: Generate catalog entry
+        id: catalog
+        run: |
+          set -euo pipefail
+          EXT_ID="${{ steps.parse.outputs.ext_id }}"
+          VERSION="${{ steps.parse.outputs.version }}"
+          ZIP_NAME="${EXT_ID}-${VERSION}.zip"
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${ZIP_NAME}"
+
+          python scripts/generate_catalog_entry.py \
+            --zip "dist/${ZIP_NAME}" \
+            --download-url "$DOWNLOAD_URL" \
+            --repo "https://github.com/${{ github.repository }}"
+
+          echo "zip_path=dist/${ZIP_NAME}" >> $GITHUB_OUTPUT
+          echo "entry_path=dist/${EXT_ID}-catalog-entry.json" >> $GITHUB_OUTPUT
+          echo "entry_name=${EXT_ID}-catalog-entry.json" >> $GITHUB_OUTPUT
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.catalog.outputs.zip_path }}
+            ${{ steps.catalog.outputs.entry_path }}
+          generate_release_notes: true
+          name: "${{ steps.parse.outputs.ext_id }} v${{ steps.parse.outputs.version }}"
+          body: |
+            ## PELDRUN Extension Release
+
+            **Extension:** `${{ steps.parse.outputs.ext_id }}`
+            **Version:** `${{ steps.parse.outputs.version }}`
+
+            ### Installation
+
+            **Option A: From Catalog (recommended)**
+            The attached catalog entry can be imported into the PELDRUN
+            extensions catalog for one-click installation.
+
+            **Option B: Manual ZIP upload**
+            1. Download the attached ZIP.
+            2. Open PELDRUN -> Store -> Extensions -> Upload MCP (.zip).
+
+            ### Verification
+            The catalog entry includes the SHA-256 checksum of the ZIP.
+            PELDRUN verifies it at install time (supply-chain integrity).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Trigger catalog import (optional)
+        env:
+          CATALOG_TOKEN: ${{ secrets.CATALOG_IMPORT_TOKEN }}
+        run: |
+          set -euo pipefail
+          ENTRY_URL="https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ steps.catalog.outputs.entry_name }}"
+          if [ -z "${CATALOG_TOKEN}" ]; then
+            echo "CATALOG_IMPORT_TOKEN not configured; skipping auto-import."
+            echo "Import manually via the catalog's 'Import Extension to Catalog' workflow with:"
+            echo "$ENTRY_URL"
+            exit 0
+          fi
+          GH_TOKEN="${CATALOG_TOKEN}" gh workflow run import-extension.yml \
+            --repo peldrunai/peldrun-extensions-catalog \
+            -f entry_url="$ENTRY_URL" \
+            -f extension_id="${{ steps.parse.outputs.ext_id }}"
+          echo "Catalog import workflow dispatched."
+
+      - name: Release Summary
+        if: success()
+        run: |
+          echo "## Release Successful" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- **Extension:** \`${{ steps.parse.outputs.ext_id }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **Version:** \`${{ steps.parse.outputs.version }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **Tag:** \`${{ github.ref_name }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Artifacts" >> $GITHUB_STEP_SUMMARY
+          echo "- ZIP: \`${{ steps.catalog.outputs.zip_path }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- Catalog entry: \`${{ steps.catalog.outputs.entry_path }}\`" >> $GITHUB_STEP_SUMMARY

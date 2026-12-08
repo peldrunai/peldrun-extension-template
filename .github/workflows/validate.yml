@@ -1,0 +1,71 @@
+# Continuous Integration for PELDRUN extension validation.
+# Mirrors exactly what PELDRUN checks at install time, so an extension
+# that passes this CI will install successfully.
+
+name: Validate Extension
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify required files exist
+        run: |
+          set -euo pipefail
+          for f in scripts/validate_manifest.py scripts/build_package.py scripts/verify_package.py; do
+            if [ ! -f "$f" ]; then
+              echo "::error file=$f::Required file is missing"
+              exit 1
+            fi
+          done
+
+      - name: Validate manifest
+        run: python scripts/validate_manifest.py
+
+      - name: Build package
+        run: python scripts/build_package.py
+
+      - name: Verify built package
+        run: |
+          set -euo pipefail
+          for zip in dist/*.zip; do
+            if [ -f "$zip" ]; then
+              echo "Verifying: $zip"
+              python scripts/verify_package.py "$zip"
+            fi
+          done
+
+      - name: Summary
+        if: success()
+        run: |
+          echo "## Validation Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Manifest validation: **OK**" >> $GITHUB_STEP_SUMMARY
+          echo "- Package build: **OK**" >> $GITHUB_STEP_SUMMARY
+          echo "- Package verification: **OK**" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Commit: \`${GITHUB_SHA::7}\`" >> $GITHUB_STEP_SUMMARY
+          ls -lh dist/*.zip 2>/dev/null | awk '{print "- " $9 " (" $5 ")"}' >> $GITHUB_STEP_SUMMARY
